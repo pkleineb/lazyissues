@@ -1,45 +1,23 @@
 use std::{
-    collections::HashMap, error::Error, future::Future, path::PathBuf, pin::Pin, rc::Rc,
-    sync::mpsc, thread,
+    cell::RefCell, collections::HashMap, fmt::Debug, path::PathBuf, rc::Rc,
 };
 
-use detail_view::{DetailListItem, DetailView, DETAIL_VIEW_NAME};
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Offset, Rect},
     style::{Color, Style},
-    widgets::{Block, Borders, Clear},
+    widgets::{Block, Clear, Tabs},
     Frame,
 };
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle;
 
 use crate::{
-    config::{git::get_git_repo_root, Config, State},
-    graphql_requests::github::{
-        issues_query, perform_issues_query, perform_projects_query, perform_pull_requests_query,
-        projects_query, pull_requests_query, VariableStore,
+    config::{Config, State, git::get_git_repo_root}, graphql_requests::github::{
+        issues_query, projects_query, pull_requests_query
+    }, ui::{
+        list_view::ListView, remote_explorer::RemoteExplorer,
     },
 };
-
-use {
-    list_view::{
-        create_issues_view, create_projects_view, create_pull_requests_view, ISSUES_VIEW_NAME,
-        PROJECTS_VIEW_NAME, PULL_REQUESTS_VIEW_NAME,
-    },
-    remote_explorer::{RemoteExplorer, REMOTE_EXPLORER_NAME},
-    ui_stack::UiStack,
-};
-
-/// sets the position of the issues list view widget (position in the layout tuple)
-pub const ISSUES_LAYOUT_POSITION: usize = 0;
-/// sets the position of the pull requests list view widget (position in the layout tuple)
-pub const PULL_REQUESTS_LAYOUT_POSITION: usize = 1;
-/// sets the position of the projects list view widget (position in the layout tuple)
-pub const PROJECTS_LAYOUT_POSITION: usize = 2;
-/// sets the position of the detail widget (position in the layout tuple)
-pub const DETAIL_LAYOUT_POSITION: usize = 0;
-/// sets the position of the status widget (position in the layout tuple)
-pub const STATUS_LAYOUT_POSITION: usize = 1;
 
 pub mod detail_view;
 pub mod layouts;
@@ -48,7 +26,7 @@ pub mod remote_explorer;
 pub mod ui_stack;
 
 /// trait for handling widget interactions
-pub trait PanelElement {
+pub trait PanelElement: Debug {
     /// passes input to the `PanelElement`
     /// returns `true` if event was handled and no further event should be handled else false
     fn handle_input(&mut self, key_event: KeyEvent) -> bool;
@@ -57,8 +35,8 @@ pub trait PanelElement {
     /// ticks the `PanelElement` making room for for example fetching or receiving data
     fn tick(&mut self);
     /// updates the panel element with new data
-    /// returns true if the update was successfull otherwise false
-    fn update(&mut self, data: RepoData) -> bool;
+    /// returns true if the update was successful otherwise false
+    fn set_should_refresh(&mut self, should_refresh: bool);
     /// returns true if the panel wants to close. The caller should determine if closing the widget
     /// is enough
     fn wants_to_quit(&self) -> bool;
@@ -68,43 +46,12 @@ pub trait PanelElement {
 }
 
 /// enum used to select the currently active menuitem so we can highlight it
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Hash, PartialEq, Eq)]
 pub enum MenuItem {
+    #[default]
     Issues,
     PullRequests,
     Projects,
-}
-
-impl From<&MenuItem> for usize {
-    /// converts `MenuItem` into usize
-    /// ```no_run
-    /// MenuItem::Issues => 0,
-    /// MenuItem::PullRequests => 1,
-    /// MenuItem::Projects => 2,
-    /// ```
-    fn from(input: &MenuItem) -> usize {
-        match input {
-            MenuItem::Issues => 0,
-            MenuItem::PullRequests => 1,
-            MenuItem::Projects => 2,
-        }
-    }
-}
-
-impl From<&MenuItem> for String {
-    /// converts `MenuItem` into String
-    /// ```no_run
-    /// MenuItem::Issues => "Issues",
-    /// MenuItem::PullRequests => "Pull requests",
-    /// MenuItem::Projects => "Projects",
-    /// ```
-    fn from(input: &MenuItem) -> String {
-        match input {
-            MenuItem::Issues => "Issues".to_string(),
-            MenuItem::PullRequests => "Pull requests".to_string(),
-            MenuItem::Projects => "Projects".to_string(),
-        }
-    }
 }
 
 impl MenuItem {
@@ -112,100 +59,117 @@ impl MenuItem {
     /// ```no_run
     /// ["Issues", "Pull requests", "Projects"]
     /// ```
-    fn to_main_menu_points_str() -> [&'static str; 3] {
+    fn main_menu_points_str() -> [&'static str; 3] {
         ["Issues", "Pull requests", "Projects"]
+    }
+
+    fn to_menu_position(&self) -> usize {
+        match self {
+            Self::Issues => 0,
+            Self::PullRequests => 1,
+            Self::Projects => 2,
+        }
     }
 
     /// returns the main menu points as `MenuItem` in an array
     /// ```no_run
     /// [MenuItem::Issues, MenuItem::PullRequests, MenuItem::Projects]
     /// ```
-    fn to_main_menu_points() -> [MenuItem; 3] {
-        [MenuItem::Issues, MenuItem::PullRequests, MenuItem::Projects]
-    }
-}
-
-/// enum for the request we want to send to server
-#[derive(Debug, Clone, Copy)]
-pub enum RequestType {
-    Issues,
-    PullRequests,
-    Projects,
-    ViewDetail(usize, ItemDetailFunc),
-}
-
-impl RequestType {
-    /// returns an iterator over all request types
-    fn iter() -> impl Iterator<Item = &'static RequestType> {
-        [
-            RequestType::Issues,
-            RequestType::PullRequests,
-            RequestType::Projects,
-        ]
-        .iter()
+    fn default_menu() -> Vec<MenuItem> {
+        vec![MenuItem::Issues, MenuItem::PullRequests, MenuItem::Projects]
     }
 
-    /// converts a request type to str
-    fn to_str(self) -> &'static str {
+    fn next_menu_item(&mut self) {
+        *self = match self {
+            Self::Issues => Self::PullRequests,
+            Self::PullRequests => Self::Projects,
+            Self::Projects => Self::Issues,
+        }
+    }
+
+    fn previous_menu_item(&mut self) {
+        *self = match self {
+            Self::Issues => Self::Projects,
+            Self::Projects => Self::PullRequests,
+            Self::PullRequests => Self::Issues,
+        }
+    }
+
+    fn create_view(&self, context: UiContext) -> Box<dyn PanelElement> {
         match self {
-            RequestType::Issues => "IssuesRequest",
-            RequestType::PullRequests => "PullRequestsRequest",
-            RequestType::Projects => "ProjectsRequest",
-            RequestType::ViewDetail(_, _) => "ViewDetail",
+            Self::Issues => Box::new(ListView::new(
+                issues_query::IssuesQueryRepository {
+                    issues: issues_query::IssuesQueryRepositoryIssues { nodes: None },
+                },
+                context,
+            )),
+            Self::PullRequests => Box::new(ListView::new(
+                pull_requests_query::PullRequestsQueryRepository {
+                    pull_requests: pull_requests_query::PullRequestsQueryRepositoryPullRequests {
+                        nodes: None,
+                    },
+                },
+                context,
+            )),
+            Self::Projects => Box::new(ListView::new(
+                projects_query::ProjectsQueryRepository {
+                    projects_v2: projects_query::ProjectsQueryRepositoryProjectsV2 {
+                        nodes: None,
+                    },
+                },
+                context,
+            )),
         }
     }
 }
 
-pub type ItemDetailFunc = fn(
-    mpsc::Sender<RepoData>,
-    VariableStore,
-    String,
-) -> Pin<Box<dyn Future<Output = Result<(), Box<dyn Error>>> + Send>>;
-
-/// enum for data that can be reported about a repo
 #[derive(Debug)]
-pub enum RepoData {
-    ActiveRemote(String),
-
-    Issues(issues_query::ResponseData),
-    PullRequests(pull_requests_query::ResponseData),
-    Projects(projects_query::ResponseData),
-
-    ViewItemDetails(usize, ItemDetailFunc),
-    ItemDetails(Box<dyn DetailListItem>),
+pub struct UiContext {
+    pub config: Rc<Config>,
+    pub state: Rc<RefCell<State>>,
+    pub repo_root: PathBuf,
+    pub runtime_handle: Handle,
 }
 
-impl RepoData {
-    /// returns the panel name of the corrensponding panel for the `RepoData`
-    fn to_panel_name(&self) -> &'static str {
-        match *self {
-            Self::ActiveRemote(_) => "",
-            Self::ViewItemDetails(_, _) => "",
-            Self::Issues(_) => ISSUES_VIEW_NAME,
-            Self::PullRequests(_) => PULL_REQUESTS_VIEW_NAME,
-            Self::Projects(_) => PROJECTS_VIEW_NAME,
-            Self::ItemDetails(_) => DETAIL_VIEW_NAME,
+impl UiContext {
+    pub fn new(config: Config, runtime_handle: Handle) -> Result<Self, git2::Error> {
+        let state = match State::read() {
+            Ok(state) => Rc::new(RefCell::new(state)),
+            Err(error) => {
+                log::error!("Error {error} occurred while fetching state. Using default state",);
+                Rc::new(RefCell::new(State::default()))
+            }
+        };
+
+        let repo_root = get_git_repo_root()?;
+
+        Ok(Self {
+            config: Rc::new(config),
+            state,
+            repo_root,
+            runtime_handle,
+        })
+    }
+
+    pub fn clone(other: &Self) -> Self {
+        Self {
+            config: Rc::clone(&other.config),
+            state: Rc::clone(&other.state),
+            repo_root: other.repo_root.clone(),
+            runtime_handle: other.runtime_handle.clone(),
         }
     }
 }
 
 /// main widget which manages all other widgets
+#[derive(Debug)]
 pub struct Ui {
     active_menu_item: MenuItem,
+    menu_items: HashMap<MenuItem, Option<Box<dyn PanelElement>>>,
 
-    data_receiver: mpsc::Receiver<RepoData>,
-    data_clone_sender: mpsc::Sender<RepoData>,
+    context: UiContext,
 
-    // this might be a stupid way to store this
-    data_response_data: Vec<RepoData>,
-
-    config: Rc<Config>,
-    state: State,
-
-    repo_root: PathBuf,
-    active_remote: Option<String>,
-
-    ui_stack: UiStack,
+    remote_explorer: Option<RemoteExplorer>,
 
     quit: bool,
 }
@@ -213,267 +177,63 @@ pub struct Ui {
 impl Ui {
     /// creates a new `Ui`.
     /// This might Error when it can't readout the git repo one is currently in
-    pub fn new(config: Config) -> Result<Self, git2::Error> {
-        let (data_clone_sender, data_receiver) = mpsc::channel();
-
-        let state = match State::read() {
-            Ok(state) => state,
-            Err(error) => {
-                log::error!("Error {error} occured while fetching state. Using default state",);
-                State::default()
-            }
-        };
-
-        let repo_root = get_git_repo_root()?;
-        let active_remote = state.get_repository_data(&repo_root);
-
+    pub fn new(config: Config, runtime_handle: Handle) -> Result<Self, git2::Error> {
         let mut ui = Self {
-            active_menu_item: MenuItem::Issues,
-            data_receiver,
-            data_clone_sender,
-            data_response_data: vec![],
-            config: Rc::new(config),
-            state,
-            repo_root,
-            active_remote,
-            ui_stack: UiStack::new(),
+            active_menu_item: MenuItem::default(),
+            menu_items: HashMap::from_iter(
+                MenuItem::default_menu()
+                    .into_iter()
+                    .map(|item| (item, None)),
+            ),
+            context: UiContext::new(config, runtime_handle)?,
+            remote_explorer: None,
             quit: false,
         };
 
-        ui.add_menu_panels();
-
-        if ui.active_remote.is_some() {
-            ui.request_all();
-        } else {
+        if ui.context.state.borrow().get_repository_data(&ui.context.repo_root).is_none() {
             ui.open_remote_explorer()?;
         }
 
         Ok(ui)
     }
 
-    /// fetches all requests to populate the list_view widgets
-    fn request_all(&self) {
-        for request_type in RequestType::iter() {
-            let request_type_string = request_type.to_str();
-            if let Err(error) = self.send_request(*request_type) {
-                log::error!("{error} occured during initial {request_type_string:?} request");
-            }
-        }
-    }
-
-    /// adds all widgets to it's inner `UiStack`
-    fn add_menu_panels(&mut self) {
-        self.ui_stack.add_panel(
-            create_issues_view(
-                issues_query::IssuesQueryRepository {
-                    issues: issues_query::IssuesQueryRepositoryIssues { nodes: None },
-                },
-                Rc::clone(&self.config),
-                self.data_clone_sender.clone(),
-            ),
-            2,
-            ISSUES_VIEW_NAME,
-        );
-
-        self.ui_stack.add_panel(
-            create_pull_requests_view(
-                pull_requests_query::PullRequestsQueryRepository {
-                    pull_requests: pull_requests_query::PullRequestsQueryRepositoryPullRequests {
-                        nodes: None,
-                    },
-                },
-                Rc::clone(&self.config),
-                self.data_clone_sender.clone(),
-            ),
-            0,
-            PULL_REQUESTS_VIEW_NAME,
-        );
-
-        self.ui_stack.add_panel(
-            create_projects_view(
-                projects_query::ProjectsQueryRepository {
-                    projects_v2: projects_query::ProjectsQueryRepositoryProjectsV2 { nodes: None },
-                },
-                Rc::clone(&self.config),
-                self.data_clone_sender.clone(),
-            ),
-            1,
-            PROJECTS_VIEW_NAME,
-        );
-
-        self.ui_stack.add_panel(
-            DetailView::new(Rc::clone(&self.config)),
-            3,
-            DETAIL_VIEW_NAME,
-        );
-
-        self.ui_stack.select_panel(ISSUES_VIEW_NAME);
-    }
-
-    /// adds the remote explorer for selecting remotes to it's panels and selecting it
     fn open_remote_explorer(&mut self) -> Result<(), git2::Error> {
-        self.ui_stack.add_panel(
-            RemoteExplorer::new(self.data_clone_sender.clone())?,
-            self.ui_stack.get_highest_priority() + 1,
-            REMOTE_EXPLORER_NAME,
-        );
-
+        self.remote_explorer = Some(RemoteExplorer::new()?);
         Ok(())
     }
 
-    /// displays a single `MenuItem` and returning the inner space where we can draw detail
-    fn display_menu_item(
-        menu_item: &MenuItem,
-        render_frame: &mut Frame,
-        area: Rect,
-        is_highlighted: bool,
-    ) -> Rect {
-        let item_style = if is_highlighted {
-            Style::default().fg(Color::LightGreen)
-        } else {
-            Style::default()
-        };
-
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .style(item_style)
-            .title(format!("[{}]", String::from(menu_item)));
-
-        let block_inner = block.inner(area);
-
-        render_frame.render_widget(block, area);
-
-        block_inner
-    }
-
-    /// sends a request of a certain type to the server
-    fn send_request(&self, request_type: RequestType) -> Result<(), Box<dyn Error>> {
-        let Some(cloned_access_token) = self.config.github_token.clone() else {
-            log::warn!("Github token not set.");
-            return Ok(());
-        };
-
-        let Some(ref active_remote) = self.active_remote else {
-            log::warn!("No active remote set for repository.");
-            return Ok(());
-        };
-
-        let mut variables = match VariableStore::default_with_repo_info(active_remote) {
-            Some(variables) => variables,
-            None => {
-                log::warn!("Couldn't fetch variables for repository.");
-                return Ok(());
+    fn initialise_and_modify_active_menu_item<T>(
+        &mut self,
+        mut modify_fn: impl FnMut(&mut Box<dyn PanelElement>) -> T,
+    ) -> Option<T> {
+        if let Some(active_item) = self.menu_items.get_mut(&self.active_menu_item) {
+            if active_item.is_none() {
+                *active_item = Some(self.active_menu_item.create_view(UiContext::clone(&self.context)));
             }
+
+            let active_item = active_item.as_mut().expect("If view for active menu item was none it should have been initialised in the code above so now it has to be Some");
+
+            return Some(modify_fn(active_item));
         };
 
-        let cloned_sender = self.data_clone_sender.clone();
-
-        thread::spawn(move || match Runtime::new() {
-            Ok(runtime) => {
-                runtime.block_on(async {
-                    match request_type {
-                        RequestType::Issues => {
-                            if let Err(error) =
-                                perform_issues_query(cloned_sender, variables, cloned_access_token)
-                                    .await
-                            {
-                                log::error!("issues_query returned an error. {error}");
-                            }
-                        }
-                        RequestType::PullRequests => {
-                            if let Err(error) = perform_pull_requests_query(
-                                cloned_sender,
-                                variables,
-                                cloned_access_token,
-                            )
-                            .await
-                            {
-                                log::error!("pull_requests_query returned an error. {error}");
-                            }
-                        }
-                        RequestType::Projects => {
-                            if let Err(error) = perform_projects_query(
-                                cloned_sender,
-                                variables,
-                                cloned_access_token,
-                            )
-                            .await
-                            {
-                                log::error!("projects_query returned an error. {error}");
-                            }
-                        }
-                        RequestType::ViewDetail(item_number, request_detail_func) => {
-                            variables = variables.issue_number(item_number.try_into().unwrap_or_default());
-                            if let Err(error) = request_detail_func(
-                                cloned_sender,
-                                variables,
-                                cloned_access_token,
-                            ).await
-                            {
-                                log::error!("While viewing details about an item an error occured.\n{error}");
-                            }
-                        }
-                    }
-                });
-            }
-            Err(error) => log::error!("Couldn't spawn runtime for {request_type:?}. {error}"),
-        });
-        Ok(())
-    }
-
-    /// selects the next `MenuItem` in rotation
-    fn select_next_menu_item(&mut self) {
-        match self.active_menu_item {
-            MenuItem::Issues => self.select_pull_requests_view(),
-            MenuItem::PullRequests => self.select_projects_view(),
-            MenuItem::Projects => self.select_issues_view(),
-        }
-    }
-
-    /// selects the previous `MenuItem` in rotation
-    fn select_previous_menu_item(&mut self) {
-        match self.active_menu_item {
-            MenuItem::Issues => self.select_projects_view(),
-            MenuItem::PullRequests => self.select_issues_view(),
-            MenuItem::Projects => self.select_pull_requests_view(),
-        }
-    }
-
-    /// selects the issues view, refetching the data for it
-    fn select_issues_view(&mut self) {
-        self.active_menu_item = MenuItem::Issues;
-        self.ui_stack.select_panel(ISSUES_VIEW_NAME);
-
-        if let Err(error) = self.send_request(RequestType::Issues) {
-            log::error!("{error} occured during sending of issue request");
-        }
-    }
-
-    /// selects the pull requests view, refetching the data for it
-    fn select_pull_requests_view(&mut self) {
-        self.active_menu_item = MenuItem::PullRequests;
-        self.ui_stack.select_panel(PULL_REQUESTS_VIEW_NAME);
-
-        if let Err(error) = self.send_request(RequestType::PullRequests) {
-            log::error!("{error} occured during sending of pull requests request");
-        }
-    }
-
-    /// selects the projects view, refetching the data for it
-    fn select_projects_view(&mut self) {
-        self.active_menu_item = MenuItem::Projects;
-        self.ui_stack.select_panel(PROJECTS_VIEW_NAME);
-
-        if let Err(error) = self.send_request(RequestType::Projects) {
-            log::error!("{error} occured during sending of projects request");
-        }
+        None
     }
 }
 
 impl PanelElement for Ui {
     fn handle_input(&mut self, key_event: KeyEvent) -> bool {
-        for (panel, _) in self.ui_stack.iter_rev() {
-            if panel.handle_input(key_event) {
+        if let Some(remote_explorer) = self.remote_explorer.as_mut() {
+            if remote_explorer.handle_input(key_event) {
+                return true;
+            }
+        }
+
+        if let Some(active_menu_item) = self
+            .menu_items
+            .get_mut(&self.active_menu_item)
+            .and_then(|item| item.as_mut())
+        {
+            if active_menu_item.handle_input(key_event) {
                 return true;
             }
         }
@@ -484,17 +244,17 @@ impl PanelElement for Ui {
                 ..
             } => match key_event.code {
                 KeyCode::Char('q') => self.quit = true,
-                KeyCode::Tab => self.select_next_menu_item(),
+                KeyCode::Tab => self.active_menu_item.next_menu_item(),
                 _ => (),
             },
             KeyEvent {
                 modifiers: KeyModifiers::SHIFT,
                 ..
             } => match key_event.code {
-                KeyCode::BackTab => self.select_previous_menu_item(),
-                KeyCode::Char('I') => self.select_issues_view(),
-                KeyCode::Char('P') => self.select_pull_requests_view(),
-                KeyCode::Char('R') => self.select_projects_view(),
+                KeyCode::BackTab => self.active_menu_item.previous_menu_item(),
+                KeyCode::Char('I') => self.active_menu_item = MenuItem::Issues,
+                KeyCode::Char('P') => self.active_menu_item = MenuItem::PullRequests,
+                KeyCode::Char('R') => self.active_menu_item = MenuItem::Projects,
                 _ => (),
             },
             KeyEvent {
@@ -503,7 +263,7 @@ impl PanelElement for Ui {
             } => {
                 if let KeyCode::Char('n') = key_event.code {
                     if let Err(error) = self.open_remote_explorer() {
-                        log::error!("{} occured while opening remote explorer!", error);
+                        log::error!("{} occurred while opening remote explorer!", error);
                     }
                 }
             }
@@ -516,6 +276,27 @@ impl PanelElement for Ui {
     fn render(&mut self, render_frame: &mut Frame, rect: Rect) {
         render_frame.render_widget(Clear, rect);
 
+        let tabs = Tabs::new(MenuItem::main_menu_points_str())
+        .highlight_style(Style::default().fg(Color::LightGreen))
+        .select(self.active_menu_item.to_menu_position())
+        .divider("-")
+        .padding("[", "]");
+
+        let border = Block::bordered();
+
+        self.initialise_and_modify_active_menu_item(|active_item| {
+            let content_rect = border.inner(rect);
+            active_item.render(render_frame, content_rect);
+        });
+
+        render_frame.render_widget(border, rect);
+        render_frame.render_widget(tabs, rect.offset(Offset { x: 1, y: 0 }));
+
+        if let Some(remote_explorer) = self.remote_explorer.as_mut() {
+            remote_explorer.render(render_frame, rect);
+        }
+
+        /*
         let horizontal_chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints(vec![Constraint::Percentage(40), Constraint::Percentage(60)])
@@ -575,88 +356,47 @@ impl PanelElement for Ui {
         for (panel, name) in self.ui_stack.iter() {
             panel.render(render_frame, panel_layout[name.as_str()]);
         }
+        */
     }
 
     fn tick(&mut self) {
-        for (panel, _) in self.ui_stack.iter_rev() {
-            panel.tick();
-        }
+        let mut should_refresh = false;
+        if let Some(remote_explorer) = self.remote_explorer.as_mut() {
+            remote_explorer.tick();
 
-        // try_recv does not block the current thread which is nice here because we don't
-        // have a tick signal recv() would block the thread until we receive a message from
-        // the sender I am ignoring the error here but that may not be best practice
-        if let Ok(data) = self.data_receiver.try_recv() {
-            self.data_response_data.push(data);
-        }
-
-        let mut should_refresh_issues = false;
-        let mut request_detail: Option<(usize, ItemDetailFunc)> = None;
-
-        for data in self.data_response_data.drain(..) {
-            match data {
-                RepoData::ActiveRemote(remote) => {
-                    if let Err(error) = self
-                        .state
-                        .set_repository_data(self.repo_root.clone(), remote.clone())
-                    {
-                        log::error!("{error} occured during setting of active remote");
-                    }
-                    self.active_remote = Some(remote);
-
-                    should_refresh_issues = true;
+            let active_remote = self.context.state.borrow().get_repository_data(&self.context.repo_root);
+            if let Some(selected_remote) = remote_explorer.get_selected_remote() && (active_remote.is_none() || active_remote.as_ref().is_some_and(|active_remote| active_remote != selected_remote)) {
+                if let Err(error) = self.context.state.borrow_mut().set_repository_data(self.context.repo_root.clone(), selected_remote.clone()) {
+                    log::error!("Remote Explorer: Couldn't persistently set active repo remote. Because of:\n{error}");
                 }
-                RepoData::ViewItemDetails(item_number, request_detail_func) => {
-                    request_detail = Some((item_number, request_detail_func));
-                }
-                other => {
-                    if let Some((panel, _)) = self
-                        .ui_stack
-                        .get_panel_mut_ref_by_name(other.to_panel_name())
-                    {
-                        panel.update(other);
-                    }
-                    // might need to recreate the panel if it doesn't exist but idk if that is
-                    // needed the panels shouldn't quit anyways
-                }
-            };
-        }
+                should_refresh = true;
+            }
 
-        if should_refresh_issues {
-            self.request_all();
-        }
-
-        if let Some((item_number, request_detail_func)) = request_detail {
-            if let Err(error) =
-                self.send_request(RequestType::ViewDetail(item_number, request_detail_func))
-            {
-                log::error!(
-                    "While trying to send request to the server an error occured.\n{error}"
-                );
+            if remote_explorer.wants_to_quit() {
+                self.remote_explorer = None;
             }
         }
 
-        let mut priorities_to_quit: Vec<u8> = vec![];
-
-        for (priority, (panel, _)) in self.ui_stack.iter_with_priority() {
-            if panel.wants_to_quit() {
-                priorities_to_quit.push(*priority);
+        if should_refresh {
+            for menu_item in self.menu_items.values_mut() {
+                if let Some(menu_item) = menu_item {
+                    menu_item.set_should_refresh(true);
+                }
             }
         }
 
-        for priority in priorities_to_quit.iter() {
-            self.ui_stack.remove_panel(*priority);
-        }
+        self.initialise_and_modify_active_menu_item(|active_item| {
+            active_item.tick();
+        });
     }
 
-    fn update(&mut self, _data: RepoData) -> bool {
-        false
-    }
+    fn set_should_refresh(&mut self, _: bool) {}
 
     fn wants_to_quit(&self) -> bool {
         self.quit
     }
 
-    fn set_focus(&mut self, _state: bool) -> bool {
+    fn set_focus(&mut self, _: bool) -> bool {
         false
     }
 }

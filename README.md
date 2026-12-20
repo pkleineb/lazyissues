@@ -28,7 +28,7 @@ Currently this is a WIP. And only Github integration is implemented.
         - [ ] Add tags to pull requests
         - [ ] Delete pull request
         - [ ] Close pull request
-        - [ ] Merge pull reqeust
+        - [ ] Merge pull request
         - [ ] Set pull request metadata (assignee, time tracking, ...)
     - [ ] Projects
         - [x] View all projects

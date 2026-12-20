@@ -11,9 +11,9 @@ use ratatui::{
 
 use crate::{config::Config, graphql_requests::github::types::DateTime};
 
-use super::{list_view::ListItem, PanelElement, RepoData};
+use super::{list_view::ListItem, PanelElement};
 
-#[derive(PartialEq, Default)]
+#[derive(Debug, PartialEq, Default)]
 enum ScrollDirection {
     #[default]
     Up,
@@ -49,7 +49,7 @@ pub trait Comment: std::fmt::Debug {
 pub trait DetailListItem: DetailItem + ListItem + Comment + Send {}
 
 /// Widget for displaying details about an item(issue, pr or project)
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct DetailView {
     item: Option<Box<dyn DetailListItem>>,
 
@@ -57,6 +57,8 @@ pub struct DetailView {
     comment_list_state: ListState,
     draw_height: usize,
     last_scroll_direction: ScrollDirection,
+
+    should_refresh: bool,
 
     config: Rc<Config>,
 }
@@ -143,12 +145,10 @@ impl DetailView {
         let mut constraints: Vec<Constraint> = vec![];
 
         for label in labels {
-            let label_fmt = format!("[{label}]");
-            constraints.push(Constraint::Length(label_fmt.len() as u16 + 2));
-            tags.push(Paragraph::new(Span::styled(
-                label_fmt,
-                self.config.get_tag_color(&label),
-            )));
+            let (label, label_length) = label.render(&self.config);
+            constraints.push(Constraint::Length(label_length as u16 + 2));
+
+            tags.push(Paragraph::new(label));
         }
 
         let chunks = Layout::default()
@@ -430,19 +430,8 @@ impl PanelElement for DetailView {
         );
     }
 
-    fn update(&mut self, data: RepoData) -> bool {
-        match data {
-            RepoData::ItemDetails(data) => {
-                self.item = Some(data);
-                true
-            }
-            other => {
-                log::debug!(
-                    "Received data wasn't of type RepoData::ItemDetails. Other value was: {other:?}",
-                );
-                false
-            }
-        }
+    fn set_should_refresh(&mut self, should_refresh: bool) {
+        self.should_refresh = should_refresh;
     }
 
     fn set_focus(&mut self, state: bool) -> bool {

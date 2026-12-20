@@ -14,6 +14,7 @@ use ratatui::{
     prelude::CrosstermBackend,
     Terminal,
 };
+use tokio::runtime::Runtime;
 use ui::{PanelElement, Ui};
 
 mod config;
@@ -101,7 +102,7 @@ impl EventLoop {
                         self.send_tick();
                     }
                 }
-                Err(error) => log::debug!("{error} occured during polling!"),
+                Err(error) => log::debug!("{error} occurred during polling!"),
             }
         }
     }
@@ -111,11 +112,11 @@ impl EventLoop {
         match event::read() {
             Ok(CrossEvent::Key(key)) => {
                 if let Err(error) = self.sender.send(Event::Input(CrossEvent::Key(key))) {
-                    log::debug!("{error} occured during sending!");
+                    log::debug!("{error} occurred during sending!");
                 }
             }
             Ok(_) => (),
-            Err(error) => log::debug!("{error} occured during reading of event!"),
+            Err(error) => log::debug!("{error} occurred during reading of event!"),
         }
     }
 
@@ -163,9 +164,9 @@ impl TerminalApp {
     /// Starts the main rendering loop displaying all widgets on the terminal.
     /// This runs until the client wants to exit.
     pub fn run(&mut self) {
-        // clear terminal if this doesn't succed we can't really draw therefore we quit
+        // clear terminal if this doesn't succeed we can't really draw therefore we quit
         if let Err(error) = self.terminal.clear() {
-            log::error!("{error} occured during terminal clearing");
+            log::error!("{error} occurred during terminal clearing");
             return;
         }
 
@@ -177,10 +178,12 @@ impl TerminalApp {
             }
         };
 
-        let mut ui = match Ui::new(config) {
+        let runtime = Runtime::new().expect("Should be able to start tokio runtime.");
+
+        let mut ui = match Ui::new(config, runtime.handle().clone()) {
             Ok(menu) => menu,
             Err(error) => {
-                log::error!("{} occured during creation of TabMenu.", error);
+                log::error!("{} occurred during creation of TabMenu.", error);
                 return;
             }
         };
@@ -213,7 +216,7 @@ impl TerminalApp {
                 },
                 Err(error) => {
                     self.clean_up_terminal(Some(format!(
-                        "{error} occured during receiving input!"
+                        "{error} occurred during receiving input!"
                     )));
                     break;
                 }
@@ -229,13 +232,13 @@ impl TerminalApp {
     /// cleans up terminal after finish executing
     fn clean_up_terminal(&mut self, message: Option<String>) {
         if let Err(error) = self.terminal.clear() {
-            log::error!("{error} occured during terminal clearing");
+            log::error!("{error} occurred during terminal clearing");
         }
         if let Err(error) = disable_raw_mode() {
-            log::error!("{error} occured when trying to exit raw mode!");
+            log::error!("{error} occurred when trying to exit raw mode!");
         }
         if let Err(error) = self.terminal.show_cursor() {
-            log::error!("{error} occured when trying to show cursor!");
+            log::error!("{error} occurred when trying to show cursor!");
         }
 
         if message.is_some() {

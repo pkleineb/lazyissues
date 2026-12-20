@@ -13,6 +13,7 @@ query IssuesQuery($repo_name: String!, $repo_owner: String!) {
         labels (first: 100){
           nodes {
             name
+            color
           }
         }
         number
@@ -36,6 +37,7 @@ query PullRequestsQuery($repo_name: String!, $repo_owner: String!) {
         labels (first: 100){
           nodes {
             name
+            color
           }
         }
         number
@@ -70,6 +72,7 @@ query IssueDetailQuery($repo_name: String!, $repo_owner: String!, $issue_number:
       labels (first: 100){
           nodes {
             name
+            color
           }
       }
       author {

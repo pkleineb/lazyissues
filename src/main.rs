@@ -19,7 +19,7 @@ fn setup_terminal() {
 
     let app = TerminalApp::new(receiver);
     match app {
-        Err(error) => log::error!("{error} occured during start of terminal app!"),
+        Err(error) => log::error!("{error} occurred during start of terminal app!"),
         Ok(mut app) => app.run(),
     }
 }

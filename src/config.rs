@@ -154,11 +154,11 @@ pub fn get_state_file() -> PathBuf {
 /// Tracks errors in the configuration file during reading
 #[derive(Debug, Display)]
 enum ConfigErrorKind {
-    #[display("{self.name} error: coudlnt't parse config file.")]
+    #[display("{self.name} error: coudln't parse config file.")]
     ConfigFileNotParsable,
     #[display("{self.name} error: couldn't read file.")]
     FileNotReadable,
-    #[display("{self.name} error: a syntax error occured.")]
+    #[display("{self.name} error: a syntax error occurred.")]
     Syntax,
     #[display("{self.name} error: couldn't find node named \"{node_name}\".")]
     OptionNotFound { node_name: String },
@@ -313,17 +313,7 @@ impl Default for Config {
             gitea_token: None,
             gitea_token_path: None,
 
-            tag_styles: HashMap::from([
-                ("bug".to_string(), Color::Red),
-                ("documentation".to_string(), Color::Blue),
-                ("duplicate".to_string(), Color::Gray),
-                ("enhancement".to_string(), Color::LightCyan),
-                ("good first issue".to_string(), Color::LightMagenta),
-                ("help wanted".to_string(), Color::Green),
-                ("invalid".to_string(), Color::Yellow),
-                ("question".to_string(), Color::Magenta),
-                ("wontfix".to_string(), Color::White),
-            ]),
+            tag_styles: HashMap::new(),
 
             credential_attempts: DEFAULT_CREDENTIAL_ATTEMPTS,
             credential_timeout: DEFAULT_CREDENTIAL_TIMEOUT,
@@ -393,7 +383,7 @@ impl Config {
 
         match config.set_access_tokens() {
             Ok(_) => (),
-            Err(error) => log::error!("{} occured during setting of access tokens", error),
+            Err(error) => log::error!("{} occurred during setting of access tokens", error),
         }
 
         Ok(config)
@@ -596,7 +586,7 @@ impl Config {
         let mut key_modifier = KeyModifiers::NONE;
         for modifier in modifiers {
             match modifier {
-                "<shft>" => key_modifier |= KeyModifiers::SHIFT,
+                "<shift>" => key_modifier |= KeyModifiers::SHIFT,
                 "<super>" => key_modifier |= KeyModifiers::SUPER,
                 "<ctrl>" => key_modifier |= KeyModifiers::CONTROL,
                 "<alt>" => key_modifier |= KeyModifiers::ALT,
@@ -607,7 +597,7 @@ impl Config {
                     error_location: Some((node.span().offset(), node.span().len()).into()),
                     kind: ConfigErrorKind::UnrecognisedModifier {
                         modifier_name: modifier.to_string(),
-                        valid_modifiers: "<shft>, <super>, <ctrl>, <alt>, <meta> and <hypr>"
+                        valid_modifiers: "<shift>, <super>, <ctrl>, <alt>, <meta> and <hypr>"
                             .to_string(),
                     },
                 }),
@@ -656,8 +646,8 @@ impl Config {
     }
 
     /// returns a color for a given tag. If the tag is not found return White
-    pub fn get_tag_color(&self, tag: &str) -> Color {
-        self.tag_styles.get(tag).copied().unwrap_or(Color::White)
+    pub fn get_tag_color(&self, tag: &str) -> Option<Color> {
+        self.tag_styles.get(tag).copied()
     }
 
     /// sets the access tokens for the different backends
@@ -739,9 +729,9 @@ impl Config {
     }
 }
 
-/// `State` struct storing application state like currently prefered repository endpoint for a
+/// `State` struct storing application state like currently preferred repository endpoint for a
 /// specific repository
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct State {
     //               <local repo path, active remote>
     repository_state: HashMap<PathBuf, String>,
@@ -767,7 +757,7 @@ impl State {
 
         for node in kdl_state.nodes() {
             if let Err(error) = state.apply_option(&kdl_state, node.name().value()) {
-                log::error!("{error} occured while parsing config");
+                log::error!("{error} occurred while parsing config");
             }
         }
 

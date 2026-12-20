@@ -1,7 +1,4 @@
-use std::{
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -16,44 +13,40 @@ use crate::{
     ui::{self, PanelElement},
 };
 
-use super::RepoData;
-
-/// remote explorer name for `UiStack`
-pub const REMOTE_EXPLORER_NAME: &str = "remote_explorer";
-
 /// Widget for selecting the remote we want to fetch data from in a repo
+#[derive(Debug, Clone)]
 pub struct RemoteExplorer {
     remote_mask: String,
     items: Vec<String>,
+    should_refresh: bool,
     state: ListState,
 
     cursor_flicker_delay: Duration,
     last_cursor_flicker: Instant,
     cursor_rendered_last_flicker: bool,
 
-    remote_sender: mpsc::Sender<RepoData>,
+    selected_remote: Option<String>,
 
     quit: bool,
-    is_focused: bool,
 }
 
 impl RemoteExplorer {
     /// creates a new instance of `RemoteExplorer`.
     /// This might error if we can't readout the git repo
-    pub fn new(remote_sender: mpsc::Sender<RepoData>) -> Result<Self, git2::Error> {
+    pub fn new() -> Result<Self, git2::Error> {
         let mut explorer = Self {
             remote_mask: String::from(""),
             items: Vec::new(),
+            should_refresh: false,
             state: ListState::default(),
 
             cursor_flicker_delay: Duration::from_millis(300),
             last_cursor_flicker: Instant::now(),
             cursor_rendered_last_flicker: false,
 
-            remote_sender,
+            selected_remote: None,
 
             quit: false,
-            is_focused: false,
         };
         explorer.update_items()?;
         Ok(explorer)
@@ -78,7 +71,7 @@ impl RemoteExplorer {
                 if index >= self.items.len() - 1 {
                     0
                 } else {
-                    index + 1
+                    index.saturating_add(1)
                 }
             }
             None => 0,
@@ -91,12 +84,12 @@ impl RemoteExplorer {
         let entry_index = match self.state.selected() {
             Some(index) => {
                 if index == 0 {
-                    self.items.len() - 1
+                    self.items.len().saturating_sub(1)
                 } else {
-                    index - 1
+                    index.saturating_sub(1)
                 }
             }
-            None => self.items.len() - 1,
+            None => self.items.len().saturating_sub(1),
         };
         self.state.select(Some(entry_index));
     }
@@ -158,10 +151,7 @@ impl RemoteExplorer {
                 Some(selected_remote) => {
                     let remote_url = get_git_remote_url_for_name(selected_remote)?;
 
-                    self.remote_sender
-                        .send(RepoData::ActiveRemote(remote_url))?;
-
-                    self.quit = true;
+                    self.selected_remote = Some(remote_url);
 
                     Ok(())
                 }
@@ -169,6 +159,14 @@ impl RemoteExplorer {
             },
             None => Err("Tried to select remote while there was no selection.".into()),
         }
+    }
+
+    fn log_error(when: &str, error: Box<dyn std::error::Error>) {
+        log::error!("RemoteExplorer: An error occurred while {when}.\n{error}");
+    }
+
+    pub fn get_selected_remote(&self) -> Option<&String> {
+        self.selected_remote.as_ref()
     }
 }
 
@@ -182,17 +180,17 @@ impl PanelElement for RemoteExplorer {
                 KeyCode::Tab => self.next_entry(),
                 KeyCode::Enter => {
                     if let Err(error) = self.select_remote() {
-                        log::error!("{error} occured on selecting remote!");
+                        Self::log_error("selecting remote", error);
                     }
                 }
                 KeyCode::Char(char) => {
                     if let Err(error) = self.add_to_mask(char) {
-                        log::error!("{error} occured during adding to mask!");
+                        Self::log_error("adding character to mask", error);
                     }
                 }
                 KeyCode::Backspace => {
                     if let Err(error) = self.remove_from_mask() {
-                        log::error!("{error} occured on removing from mask!");
+                        Self::log_error("removing character from mask", error);
                     }
                 }
                 KeyCode::Esc => self.quit = true,
@@ -205,7 +203,7 @@ impl PanelElement for RemoteExplorer {
                 KeyCode::BackTab => self.previous_entry(),
                 KeyCode::Char(char) => {
                     if let Err(error) = self.add_to_mask(char) {
-                        log::error!("{error} occured during adding to mask!");
+                        Self::log_error("adding character to mask", error);
                     }
                 }
                 _ => (),
@@ -238,18 +236,24 @@ impl PanelElement for RemoteExplorer {
         render_frame.render_stateful_widget(display_rect, floating_area, &mut self.state);
     }
 
-    fn tick(&mut self) {}
+    fn tick(&mut self) {
+        if self.should_refresh {
+            if let Err(error) = self.update_items() {
+                Self::log_error("updating items", Box::new(error));
+            }
+            self.should_refresh = false;
+        }
+    }
 
-    fn update(&mut self, _data: RepoData) -> bool {
-        false
+    fn set_should_refresh(&mut self, should_refresh: bool) {
+        self.should_refresh = should_refresh;
     }
 
     fn wants_to_quit(&self) -> bool {
         self.quit
     }
 
-    fn set_focus(&mut self, state: bool) -> bool {
-        self.is_focused = state;
-        true
+    fn set_focus(&mut self, _: bool) -> bool {
+        false
     }
 }
