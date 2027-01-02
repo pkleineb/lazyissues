@@ -1,22 +1,18 @@
-use std::{
-    cell::RefCell, collections::HashMap, fmt::Debug, path::PathBuf, rc::Rc,
-};
+use std::{cell::RefCell, collections::HashMap, fmt::Debug, path::PathBuf, rc::Rc};
 
 use ratatui::{
+    Frame,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Offset, Rect},
     style::{Color, Style},
     widgets::{Block, Clear, Tabs},
-    Frame,
 };
 use tokio::runtime::Handle;
 
 use crate::{
-    config::{Config, State, git::get_git_repo_root}, graphql_requests::github::{
-        issues_query, projects_query, pull_requests_query
-    }, ui::{
-        list_view::ListView, remote_explorer::RemoteExplorer,
-    },
+    config::{Config, State, git::get_git_repo_root},
+    graphql_requests::github::{issues_query, projects_query, pull_requests_query},
+    ui::{list_view::ListView, remote_explorer::RemoteExplorer},
 };
 
 pub mod detail_view;
@@ -29,7 +25,7 @@ pub mod ui_stack;
 pub trait PanelElement: Debug {
     /// passes input to the `PanelElement`
     /// returns `true` if event was handled and no further event should be handled else false
-    fn handle_input(&mut self, key_event: KeyEvent) -> bool;
+    fn handle_input(&mut self, key_event: KeyEvent) -> KeyInputOutcome;
     /// renders the `PanelElement`
     fn render(&mut self, render_frame: &mut Frame, rect: Rect);
     /// ticks the `PanelElement` making room for for example fetching or receiving data
@@ -113,9 +109,7 @@ impl MenuItem {
             )),
             Self::Projects => Box::new(ListView::new(
                 projects_query::ProjectsQueryRepository {
-                    projects_v2: projects_query::ProjectsQueryRepositoryProjectsV2 {
-                        nodes: None,
-                    },
+                    projects_v2: projects_query::ProjectsQueryRepositoryProjectsV2 { nodes: None },
                 },
                 context,
             )),
@@ -161,6 +155,21 @@ impl UiContext {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum KeyInputOutcome {
+    Handled,
+    /// Start of a longer sequence: wait for more keys.
+    Pending,
+    #[default]
+    Ignored,
+}
+
+impl KeyInputOutcome {
+    pub fn or_else(self, next: impl FnOnce() -> Self) -> Self {
+        if self == Self::Ignored { next() } else { self }
+    }
+}
+
 /// main widget which manages all other widgets
 #[derive(Debug)]
 pub struct Ui {
@@ -190,7 +199,13 @@ impl Ui {
             quit: false,
         };
 
-        if ui.context.state.borrow().get_repository_data(&ui.context.repo_root).is_none() {
+        if ui
+            .context
+            .state
+            .borrow()
+            .get_repository_data(&ui.context.repo_root)
+            .is_none()
+        {
             ui.open_remote_explorer()?;
         }
 
@@ -208,7 +223,10 @@ impl Ui {
     ) -> Option<T> {
         if let Some(active_item) = self.menu_items.get_mut(&self.active_menu_item) {
             if active_item.is_none() {
-                *active_item = Some(self.active_menu_item.create_view(UiContext::clone(&self.context)));
+                *active_item = Some(
+                    self.active_menu_item
+                        .create_view(UiContext::clone(&self.context)),
+                );
             }
 
             let active_item = active_item.as_mut().expect("If view for active menu item was none it should have been initialised in the code above so now it has to be Some");
@@ -221,66 +239,68 @@ impl Ui {
 }
 
 impl PanelElement for Ui {
-    fn handle_input(&mut self, key_event: KeyEvent) -> bool {
-        if let Some(remote_explorer) = self.remote_explorer.as_mut() {
-            if remote_explorer.handle_input(key_event) {
-                return true;
-            }
-        }
-
-        if let Some(active_menu_item) = self
-            .menu_items
-            .get_mut(&self.active_menu_item)
-            .and_then(|item| item.as_mut())
-        {
-            if active_menu_item.handle_input(key_event) {
-                return true;
-            }
-        }
-
-        match key_event {
-            KeyEvent {
-                modifiers: KeyModifiers::NONE,
-                ..
-            } => match key_event.code {
-                KeyCode::Char('q') => self.quit = true,
-                KeyCode::Tab => self.active_menu_item.next_menu_item(),
-                _ => (),
-            },
-            KeyEvent {
-                modifiers: KeyModifiers::SHIFT,
-                ..
-            } => match key_event.code {
-                KeyCode::BackTab => self.active_menu_item.previous_menu_item(),
-                KeyCode::Char('I') => self.active_menu_item = MenuItem::Issues,
-                KeyCode::Char('P') => self.active_menu_item = MenuItem::PullRequests,
-                KeyCode::Char('R') => self.active_menu_item = MenuItem::Projects,
-                _ => (),
-            },
-            KeyEvent {
-                modifiers: KeyModifiers::CONTROL,
-                ..
-            } => {
-                if let KeyCode::Char('n') = key_event.code {
-                    if let Err(error) = self.open_remote_explorer() {
-                        log::error!("{} occurred while opening remote explorer!", error);
+    fn handle_input(&mut self, key_event: KeyEvent) -> KeyInputOutcome {
+        self.remote_explorer
+            .as_mut()
+            .map(|remote_explorer| remote_explorer.handle_input(key_event))
+            .unwrap_or_default()
+            .or_else(|| {
+                self.menu_items
+                    .get_mut(&self.active_menu_item)
+                    .and_then(|item| item.as_mut())
+                    .map(|item| item.handle_input(key_event))
+                    .unwrap_or_default()
+            })
+            .or_else(|| {
+                match key_event {
+                    KeyEvent {
+                        modifiers: KeyModifiers::NONE,
+                        ..
+                    } => match key_event.code {
+                        KeyCode::Char('q') => self.quit = true,
+                        KeyCode::Tab => self.active_menu_item.next_menu_item(),
+                        _ => {
+                            return KeyInputOutcome::Ignored;
+                        },
+                    },
+                    KeyEvent {
+                        modifiers: KeyModifiers::SHIFT,
+                        ..
+                    } => match key_event.code {
+                        KeyCode::BackTab => self.active_menu_item.previous_menu_item(),
+                        KeyCode::Char('I') => self.active_menu_item = MenuItem::Issues,
+                        KeyCode::Char('P') => self.active_menu_item = MenuItem::PullRequests,
+                        KeyCode::Char('R') => self.active_menu_item = MenuItem::Projects,
+                        _ => {
+                            return KeyInputOutcome::Ignored;
+                        },
+                    },
+                    KeyEvent {
+                        modifiers: KeyModifiers::CONTROL,
+                        ..
+                    } => {
+                        if let KeyCode::Char('n') = key_event.code {
+                            if let Err(error) = self.open_remote_explorer() {
+                                log::error!("{} occurred while opening remote explorer!", error);
+                            }
+                        }
                     }
-                }
-            }
-            _ => (),
-        }
-
-        false
+                    _ => {
+                        return KeyInputOutcome::Ignored;
+                    }
+                };
+                KeyInputOutcome::Handled
+            })
     }
 
     fn render(&mut self, render_frame: &mut Frame, rect: Rect) {
         render_frame.render_widget(Clear, rect);
 
         let tabs = Tabs::new(MenuItem::main_menu_points_str())
-        .highlight_style(Style::default().fg(Color::LightGreen))
-        .select(self.active_menu_item.to_menu_position())
-        .divider("-")
-        .padding("[", "]");
+            .highlight_style(Style::default().fg(Color::LightGreen))
+            .select(self.active_menu_item.to_menu_position())
+            .divider("-")
+            .padding("[", "]");
 
         let border = Block::bordered();
 
@@ -364,10 +384,26 @@ impl PanelElement for Ui {
         if let Some(remote_explorer) = self.remote_explorer.as_mut() {
             remote_explorer.tick();
 
-            let active_remote = self.context.state.borrow().get_repository_data(&self.context.repo_root);
-            if let Some(selected_remote) = remote_explorer.get_selected_remote() && (active_remote.is_none() || active_remote.as_ref().is_some_and(|active_remote| active_remote != selected_remote)) {
-                if let Err(error) = self.context.state.borrow_mut().set_repository_data(self.context.repo_root.clone(), selected_remote.clone()) {
-                    log::error!("Remote Explorer: Couldn't persistently set active repo remote. Because of:\n{error}");
+            let active_remote = self
+                .context
+                .state
+                .borrow()
+                .get_repository_data(&self.context.repo_root);
+            if let Some(selected_remote) = remote_explorer.get_selected_remote()
+                && (active_remote.is_none()
+                    || active_remote
+                        .as_ref()
+                        .is_some_and(|active_remote| active_remote != selected_remote))
+            {
+                if let Err(error) = self
+                    .context
+                    .state
+                    .borrow_mut()
+                    .set_repository_data(self.context.repo_root.clone(), selected_remote.clone())
+                {
+                    log::error!(
+                        "Remote Explorer: Couldn't persistently set active repo remote. Because of:\n{error}"
+                    );
                 }
                 should_refresh = true;
             }

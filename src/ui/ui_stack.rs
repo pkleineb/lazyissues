@@ -183,7 +183,9 @@ impl UiStack {
             return;
         }
 
-        log::debug!("Panel with name: {name} was not in ui stack and can therefore not have it's priority changed.")
+        log::debug!(
+            "Panel with name: {name} was not in ui stack and can therefore not have it's priority changed."
+        )
     }
 
     // this works but doesn't feel very well coded so I am not sure if I want to keep this

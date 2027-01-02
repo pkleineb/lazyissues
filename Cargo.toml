@@ -24,3 +24,5 @@ proc_display = { path = "../proc_display/" }
 strum_macros = "0.28.0"
 strum = "0.28.0"
 indexset = "0.18.0"
+crokey = "1.5.1"
+inventory = "0.3.29"

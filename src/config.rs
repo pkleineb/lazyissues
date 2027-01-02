@@ -1,24 +1,28 @@
+use std::{
+    collections::HashMap,
+    error::Error,
+    io::{Error as IoError, Write},
+    path::PathBuf,
+    process::{Child, Command, Output},
+    str::FromStr,
+    time::Duration,
+    {env, fs},
+};
+
 use dirs::config_local_dir;
 use kdl::{KdlDocument, KdlNode, KdlNodeFormat};
 use keyring::Entry;
 use miette::{Diagnostic, GraphicalReportHandler, GraphicalTheme, NamedSource, SourceSpan};
 use proc_display::Display;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::style::Color;
+use ratatui::{
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    style::Color,
+};
 use regex::Regex;
-use std::collections::HashMap;
-use std::error::Error;
-use std::io::{Error as IoError, Write};
-use std::path::PathBuf;
-use std::process::{Child, Command, Output};
-use std::str::FromStr;
-use std::time::Duration;
-use std::{env, fs};
 use thiserror::Error;
 
-use crate::KeyAction;
-
 pub mod git;
+pub mod keys;
 
 // TODO create unit and integration tests for reading the config
 
@@ -131,8 +135,6 @@ const DEFAULT_CREDENTIAL_ATTEMPTS: u64 = 4;
 /// (interesting sentence)
 const DEFAULT_CREDENTIAL_TIMEOUT: u64 = 50;
 
-const BIND_KEY: &str = "bind";
-
 /// gets the lazyissues config filepath
 pub fn get_config_file() -> PathBuf {
     config_local_dir()
@@ -163,13 +165,17 @@ enum ConfigErrorKind {
     #[display("{self.name} error: couldn't find node named \"{node_name}\".")]
     OptionNotFound { node_name: String },
     /// The type used for the option could not be coerced into the expected type
-    #[display("{self.name} error: expected option to be of type {expected_type}, but was of type {actual_type}.")]
+    #[display(
+        "{self.name} error: expected option to be of type {expected_type}, but was of type {actual_type}."
+    )]
     OptionType {
         expected_type: String,
         actual_type: String,
     },
     /// We expected multiple Values to be set for an option
-    #[display("{self.name} error: expected option to have {expected_amount} values, but only had {actual_amount} values.")]
+    #[display(
+        "{self.name} error: expected option to have {expected_amount} values, but only had {actual_amount} values."
+    )]
     ExpectedMultipleValues {
         expected_amount: usize,
         actual_amount: usize,
@@ -181,7 +187,9 @@ enum ConfigErrorKind {
     #[display("{self.name} error: action \"{action_name}\" is not a valid action.")]
     UnrecognisedAction { action_name: String },
     /// The modifier set for a specific keybinding is not valid
-    #[display("{self.name} error: modifier \"{modifier_name}\" is not a valid modifier. Available ones are: {valid_modifiers}")]
+    #[display(
+        "{self.name} error: modifier \"{modifier_name}\" is not a valid modifier. Available ones are: {valid_modifiers}"
+    )]
     UnrecognisedModifier {
         modifier_name: String,
         valid_modifiers: String,
@@ -190,10 +198,14 @@ enum ConfigErrorKind {
     #[display("{self.name} error: couldn't extract any key in \"{key_string}\".")]
     KeyNotFound { key_string: String },
     /// Converting a parsed key char into a Char failed
-    #[display("{self.name} error: couldn't convert key \"{grabbed_key_string}\" into a char to set keybind.")]
+    #[display(
+        "{self.name} error: couldn't convert key \"{grabbed_key_string}\" into a char to set keybind."
+    )]
     KeyToCharConversion { grabbed_key_string: String },
     ///
-    #[display("{self.name} error: coudln't parse color from string: \"{parsed_value}\", because of: {generated_error}")]
+    #[display(
+        "{self.name} error: coudln't parse color from string: \"{parsed_value}\", because of: {generated_error}"
+    )]
     ColorNotParsable {
         parsed_value: String,
         generated_error: String,
@@ -795,7 +807,9 @@ impl State {
 
             let entries: Vec<&str> = get_entries_as_string_vec!(child);
             if entries.len() < 2 {
-                log::warn!("repo tag is malformed. Missing either local repo path, active remote or both: {child:?}");
+                log::warn!(
+                    "repo tag is malformed. Missing either local repo path, active remote or both: {child:?}"
+                );
                 continue;
             }
 

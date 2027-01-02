@@ -9,7 +9,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::{config::Config, graphql_requests::github::types::DateTime};
+use crate::{config::Config, graphql_requests::github::types::DateTime, ui::KeyInputOutcome};
 
 use super::{list_view::ListItem, PanelElement};
 
@@ -439,7 +439,7 @@ impl PanelElement for DetailView {
         true
     }
 
-    fn handle_input(&mut self, key_event: ratatui::crossterm::event::KeyEvent) -> bool {
+    fn handle_input(&mut self, key_event: ratatui::crossterm::event::KeyEvent) -> KeyInputOutcome {
         match key_event {
             KeyEvent {
                 modifiers: KeyModifiers::CONTROL,
@@ -447,15 +447,15 @@ impl PanelElement for DetailView {
             } => match key_event.code {
                 KeyCode::Char('j') => {
                     self.select_next_item();
-                    true
+                    KeyInputOutcome::Handled
                 }
                 KeyCode::Char('k') => {
                     self.select_previous_item();
-                    true
+                    KeyInputOutcome::Handled
                 }
-                _ => false,
+                _ => KeyInputOutcome::Ignored,
             },
-            _ => false,
+            _ => KeyInputOutcome::Ignored,
         }
     }
 

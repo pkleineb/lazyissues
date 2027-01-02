@@ -1,6 +1,6 @@
 use graphql_client::GraphQLQuery;
 use regex::Regex;
-use reqwest::{header, Client};
+use reqwest::{Client, header};
 
 use proc_display::Display;
 
@@ -322,9 +322,13 @@ pub mod github {
             for label in nodes.iter().flatten() {
                 result.push(ItemLabel {
                     name: label.name.clone(),
-                    color: Color::from_str(&format!("#{}", label.color)).inspect_err(|err| {
-                        log::error!("While parsing color from string for tag, encountered error:\n{err}");
-                    }).unwrap_or_default(),
+                    color: Color::from_str(&format!("#{}", label.color))
+                        .inspect_err(|err| {
+                            log::error!(
+                                "While parsing color from string for tag, encountered error:\n{err}"
+                            );
+                        })
+                        .unwrap_or_default(),
                 });
             }
 
@@ -396,9 +400,13 @@ pub mod github {
             for label in nodes.iter().flatten() {
                 result.push(ItemLabel {
                     name: label.name.clone(),
-                    color: Color::from_str(&format!("#{}", label.color)).inspect_err(|err| {
-                        log::error!("While parsing color from string for tag, encountered error:\n{err}");
-                    }).unwrap_or_default(),
+                    color: Color::from_str(&format!("#{}", label.color))
+                        .inspect_err(|err| {
+                            log::error!(
+                                "While parsing color from string for tag, encountered error:\n{err}"
+                            );
+                        })
+                        .unwrap_or_default(),
                 });
             }
 

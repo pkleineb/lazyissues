@@ -1,6 +1,6 @@
 use std::{error::Error, sync::mpsc, thread};
 
-use lazyissues::{logging::enable_logging, EventLoop, TerminalApp};
+use lazyissues::{EventLoop, TerminalApp, logging::enable_logging};
 use ratatui::crossterm::terminal::enable_raw_mode;
 
 fn main() -> Result<(), Box<dyn Error>> {

@@ -14,7 +14,7 @@ use reqwest::Client;
 use crate::{
     config::Config,
     graphql_requests::{github::types::DateTime, send_request, VariableStore},
-    ui::{PanelElement, UiContext},
+    ui::{KeyInputOutcome, PanelElement, UiContext},
 };
 
 #[derive(Debug, Clone)]
@@ -263,7 +263,7 @@ impl<T: ListCollection + Send + 'static> PanelElement for ListView<T>
 where
     Option<T>: From<<<T as ListCollection>::Query as GraphQLQuery>::ResponseData>,
 {
-    fn handle_input(&mut self, key_event: KeyEvent) -> bool {
+    fn handle_input(&mut self, key_event: KeyEvent) -> KeyInputOutcome {
         match key_event {
             KeyEvent {
                 modifiers: KeyModifiers::NONE,
@@ -271,15 +271,15 @@ where
             } => match key_event.code {
                 KeyCode::Char('j') => {
                     self.next_entry();
-                    true
+                    KeyInputOutcome::Handled
                 }
                 KeyCode::Char('k') => {
                     self.previous_entry();
-                    true
+                    KeyInputOutcome::Handled
                 }
-                _ => false,
+                _ => KeyInputOutcome::Ignored,
             },
-            _ => false,
+            _ => KeyInputOutcome::Ignored,
         }
     }
 

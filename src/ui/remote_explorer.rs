@@ -10,7 +10,7 @@ use ratatui::{
 
 use crate::{
     config::{self, git::get_git_remote_url_for_name},
-    ui::{self, PanelElement},
+    ui::{self, KeyInputOutcome, PanelElement},
 };
 
 /// Widget for selecting the remote we want to fetch data from in a repo
@@ -171,7 +171,7 @@ impl RemoteExplorer {
 }
 
 impl PanelElement for RemoteExplorer {
-    fn handle_input(&mut self, key_event: KeyEvent) -> bool {
+    fn handle_input(&mut self, key_event: KeyEvent) -> KeyInputOutcome {
         match key_event {
             KeyEvent {
                 modifiers: KeyModifiers::NONE,
@@ -211,7 +211,7 @@ impl PanelElement for RemoteExplorer {
             _ => (),
         }
 
-        true
+        KeyInputOutcome::Handled
     }
 
     fn render(&mut self, render_frame: &mut Frame, rect: Rect) {
